@@ -14,7 +14,7 @@ client = genai.Client(api_key=os.environ.get("GEMINI_API_KEY"))
 # ==========================================
 # MODEL ROUTING
 # ==========================================
-PRO_MODEL = "gemini-2.0-pro"
+PRO_MODEL = "gemini-2.5-pro"
 FLASH_MODEL = "gemini-2.5-flash"
 
 def get_model_for_prompt(prompt):
@@ -59,6 +59,9 @@ def get_daily_reset_message():
 # THE TOOL & GUARDRAIL
 # ==========================================
 def validate_and_execute_sql(query: str):
+    if not isinstance(query, str) or not query.strip():
+        return "Error: No SQL query provided."
+
     clean_query = query.replace("```sql", "").replace("```", "").strip().upper()
     denylist = ["DROP", "DELETE", "TRUNCATE", "ALTER"]
 
@@ -98,6 +101,9 @@ SYSTEM_PROMPT = (
 # 60s / 5 = 12s minimum spacing; we add a small safety margin.
 MIN_SECONDS_BETWEEN_REQUESTS = 13
 
+# Safety cap so a model stuck calling tools can't loop forever.
+MAX_TOOL_ROUNDS = 10
+
 # ==========================================
 # THE INTERACTIVE LOOP
 # ==========================================
@@ -122,7 +128,6 @@ while True:
     if last_model == PRO_MODEL and selected_model_name == FLASH_MODEL:
         print("\n🔄 Transferring to Merlin Jr.")
 
-    last_model = selected_model_name
     speaker_label = get_speaker_label(selected_model_name)
 
     try:
@@ -137,27 +142,44 @@ while True:
 
         response = chat.send_message(user_prompt)
 
-        # Check if Gemini wants to call the tool
-        if response.function_calls:
-            call = response.function_calls[0]
-
-            if call.name == "validate_and_execute_sql":
-                query_arg = call.args.get("query")
-                tool_result = validate_and_execute_sql(query_arg)
-
-                function_response_part = types.Part.from_function_response(
-                    name="validate_and_execute_sql",
-                    response={"result": tool_result}
+        # Handle one or more function calls, including chained tool calls.
+        # Every function_call in a response must get a matching function_response.
+        tool_rounds = 0
+        while response.function_calls:
+            tool_rounds += 1
+            if tool_rounds > MAX_TOOL_ROUNDS:
+                # Raise without saving history so the last good conversation state is kept.
+                raise RuntimeError(
+                    f"Tool-call loop exceeded {MAX_TOOL_ROUNDS} rounds; aborting this turn."
                 )
-                final_response = chat.send_message(function_response_part)
-                ai_reply = final_response.text
-            else:
-                ai_reply = "Unknown tool requested."
-        else:
-            ai_reply = response.text
 
+            response_parts = []
+
+            for call in response.function_calls:
+                if call.name == "validate_and_execute_sql":
+                    query_arg = (call.args or {}).get("query") or ""
+                    tool_result = validate_and_execute_sql(query_arg)
+                    response_parts.append(
+                        types.Part.from_function_response(
+                            name=call.name,
+                            response={"result": tool_result}
+                        )
+                    )
+                else:
+                    response_parts.append(
+                        types.Part.from_function_response(
+                            name=call.name,
+                            response={"error": f"Unknown tool: {call.name}"}
+                        )
+                    )
+
+            response = chat.send_message(response_parts)
+
+        ai_reply = response.text or "[No text response returned]"
         print(f"\n{speaker_label}: {ai_reply}")
+
         chat_history = chat.get_history()
+        last_model = selected_model_name
 
         # Pace requests to stay under the free-tier per-minute limit.
         # Placed here (after a successful reply) so the FIRST message of

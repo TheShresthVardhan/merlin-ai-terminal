@@ -19,7 +19,7 @@ Merlin is a custom AI terminal assistant built on top of **Google's Gemini API**
 
 ## How it works
 
-Merlin is **not** a model built from scratch — it's an application layer on top of Google's Gemini models (`gemini-2.5-flash` and `gemini-2.0-pro`), accessed via the official [`google-genai`](https://pypi.org/project/google-genai/) SDK.
+Merlin is **not** a model built from scratch — it's an application layer on top of Google's Gemini models (`gemini-2.5-flash` and `gemini-2.5-pro`), accessed via the official [`google-genai`](https://pypi.org/project/google-genai/) SDK.
 
 What's actually custom-built in this project:
 
